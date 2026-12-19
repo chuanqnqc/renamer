@@ -1,0 +1,44 @@
+FileRenamer - Getting Started
+=============================
+
+FileRenamer is installed. Here is how to rename a batch of files:
+
+1. ADD FILES
+   Drag files onto the FileRenamer window, or click Open to pick files or a
+   folder. They appear in the file list on the left. Click Clear to start over.
+
+2. ADD RENAME RULES
+   Use "Add rule" in the middle pane. Rules run from top to bottom:
+     - Prefix / Suffix ........ add fixed text to the start or end of the name
+     - Find & replace ......... replace text in the name
+     - Remove characters ...... remove N characters from the start or end
+     - Name case .............. lower, UPPER, Title or camel case
+     - Numbering .............. add a number ({n}) with start, step and padding
+     - Insert date ............ add a date such as 2026-12-19
+     - Extension case ......... make the extension lower or UPPER case
+   Drag rules to reorder them, switch a rule off to skip it, or delete it.
+
+3. CHECK THE PREVIEW
+   The preview shows each Original name next to its New name and updates as
+   you edit. Rows with a problem are highlighted: an empty name, characters
+   Windows does not allow ( < > : " / \ | ? * ), a name ending in a dot or
+   space, or two files that would end up with the same name. Apply stays
+   disabled until every problem is fixed.
+
+4. APPLY
+   Press Apply to rename the files on disk.
+
+5. UNDO
+   Made a mistake? Press Undo to put back the names from your last Apply.
+
+PRESETS
+Save a rule list as a preset to reuse it later. Presets can also be exported
+to and imported from .json files to share with others.
+
+UNINSTALLING
+Use Settings > Apps > Installed apps > FileRenamer > Uninstall, or the
+Uninstall shortcut in the Start menu folder. Your saved presets stay in
+%APPDATA% unless you delete them.
+
+Source code, updates and bug reports:
+https://github.com/chuanqnqc/renamer

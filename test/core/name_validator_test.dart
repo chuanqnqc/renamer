@@ -24,6 +24,26 @@ void main() {
     expect(errors[2], 'Cannot end with space or period');
   });
 
+  test('flags Windows reserved names with or without an extension', () {
+    String? check(String name) => validator.validate(
+          files: [RenameFileItem(path: r'E:\x\a.txt')],
+          newNames: [name],
+          checkDisk: false,
+        ).single;
+
+    for (final name in [
+      'CON', 'con.txt', 'Nul.tar.gz', 'AUX', 'PRN.log', 'COM1', 'lpt9.txt',
+      'COM¹.txt', 'CON .txt',
+    ]) {
+      expect(check(name), 'Reserved by Windows', reason: name);
+    }
+    for (final name in [
+      'CONTACT.txt', 'COM.txt', 'COM10.txt', 'my con.txt', 'null.txt', '.con',
+    ]) {
+      expect(check(name), isNull, reason: name);
+    }
+  });
+
   test('flags duplicate targets in the same folder', () {
     final files = [
       RenameFileItem(path: r'E:\x\a.txt'),
