@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../state/rename_session.dart';
 import 'widgets/file_list_panel.dart';
+import 'widgets/open_folder_dialog.dart';
 import 'widgets/presets_dialog.dart';
 import 'widgets/preview_table.dart';
 import 'widgets/rule_list_panel.dart';
@@ -20,6 +21,22 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   bool _dragging = false;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    // Files may have changed in Explorer while another window had focus.
+    _lifecycle = AppLifecycleListener(
+      onResume: () => context.read<RenameSession>().refreshPreview(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   Future<void> _openFiles() async {
     final result = await FilePicker.platform.pickFiles(
@@ -34,55 +51,54 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _openFolder() async {
-    final dirPath = await FilePicker.platform.getDirectoryPath(
+    final options = await showOpenFolderDialog(context);
+    if (options == null || !mounted) return;
+
+    final folder = await FilePicker.platform.getDirectoryPath(
       dialogTitle: 'Open folder',
     );
-    if (dirPath == null || !mounted) return;
+    if (folder == null || !mounted) return;
 
-    final paths = _filesInDirectory(dirPath);
-    if (paths.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No files found in that folder.')),
-      );
-      return;
-    }
-    context.read<RenameSession>().addPaths(paths);
+    await _addFolder(folder, options);
   }
 
-  List<String> _filesInDirectory(String dirPath) {
-    final dir = Directory(dirPath);
-    if (!dir.existsSync()) return const [];
+  Future<void> _addFolder(String folder, OpenFolderOptions options) async {
+    // A large folder tree can take a while to read.
+    if (options.includeSubfolders) _showStatus('Looking for files…');
+    final listing = await context.read<RenameSession>().addFolder(
+          folder,
+          includeSubfolders: options.includeSubfolders,
+          includeHidden: options.includeHidden,
+        );
 
-    final paths = <String>[];
-    try {
-      for (final entity in dir.listSync(followLinks: false)) {
-        if (entity is File) paths.add(entity.path);
-      }
-    } catch (_) {
-      return const [];
-    }
-    paths.sort();
-    return paths;
+    final count = listing.paths.length;
+    final hidden = listing.hiddenItems;
+    final skipped = listing.skippedFolders;
+    _showStatus([
+      count == 0
+          ? 'No files found in that folder.'
+          : 'Found $count file${count == 1 ? '' : 's'}.',
+      if (hidden > 0)
+        'Left out $hidden hidden item${hidden == 1 ? '' : 's'}.',
+      if (skipped > 0)
+        "Skipped $skipped folder${skipped == 1 ? '' : 's'} that couldn't be read.",
+    ].join(' '));
   }
 
-  void _onDrop(DropDoneDetails details) {
-    final paths = <String>[];
-    for (final file in details.files) {
-      final path = file.path;
-      if (path.isEmpty) continue;
-      if (Directory(path).existsSync() && !FileSystemEntity.isFileSync(path)) {
-        paths.addAll(_filesInDirectory(path));
-        continue;
-      }
-      if (File(path).existsSync()) paths.add(path);
-    }
-    if (paths.isNotEmpty) {
-      context.read<RenameSession>().addPaths(paths);
+  Future<void> _onDrop(DropDoneDetails details) async {
+    final paths = details.files.map((f) => f.path).where((p) => p.isNotEmpty);
+    final folders = paths.where((p) => Directory(p).existsSync()).toList();
+    context
+        .read<RenameSession>()
+        .addPaths(paths.where((p) => File(p).existsSync()));
+    for (final folder in folders) {
+      if (!mounted) return;
+      await _addFolder(folder, const OpenFolderOptions());
     }
   }
 
   Future<void> _confirmAndApply() async {
-    final session = context.read<RenameSession>();
+    final session = context.read<RenameSession>()..refreshPreview();
     if (!session.canApply) return;
 
     final count = session.changeCount;
@@ -109,20 +125,8 @@ class _HomePageState extends State<HomePage> {
 
     if (confirmed != true || !mounted) return;
 
-    final result = await session.applyRenames();
-    if (!mounted || result == null) return;
-
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          result.ok
-              ? 'Renamed ${result.successCount} file${result.successCount == 1 ? '' : 's'}.'
-              : 'Renamed ${result.successCount}, failed ${result.failureCount}.',
-        ),
-      ),
-    );
+    await session.applyRenames();
+    _showStatus(session.statusMessage);
   }
 
   Future<void> _undo() async {
@@ -151,22 +155,15 @@ class _HomePageState extends State<HomePage> {
     );
     if (confirmed != true || !mounted) return;
 
-    final result = await session.undoLast();
-    if (!mounted) return;
+    await session.undoLast();
+    _showStatus(session.statusMessage);
+  }
 
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          result == null
-              ? (session.statusMessage ?? 'Undo failed.')
-              : result.ok
-                  ? 'Undid ${result.successCount} rename${result.successCount == 1 ? '' : 's'}.'
-                  : 'Undo partially failed (${result.failureCount}).',
-        ),
-      ),
-    );
+  void _showStatus(String? message) {
+    if (!mounted || message == null) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override

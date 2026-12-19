@@ -9,7 +9,21 @@ import '../models/rename_file.dart';
 class NameValidator {
   static final RegExp _illegal = RegExp(r'[<>:"/\\|?*\x00-\x1F]');
 
+  /// Device names Windows reserves, with or without an extension.
+  static final RegExp _reserved = RegExp(
+    r'^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[1-9¹²³]) *(\.|$)',
+    caseSensitive: false,
+  );
+
+  final Map<String, Set<String>> _namesByFolder = {};
+
+  /// Drops remembered folder contents, so the next check rereads the disk.
+  void forgetDisk() => _namesByFolder.clear();
+
   /// Returns a parallel list of error messages (null when valid).
+  ///
+  /// Each folder is read once and then remembered until [forgetDisk], which
+  /// keeps repeated checks of large batches fast.
   List<String?> validate({
     required List<RenameFileItem> files,
     required List<String> newNames,
@@ -18,7 +32,7 @@ class NameValidator {
     assert(files.length == newNames.length);
 
     final errors = List<String?>.filled(files.length, null);
-    final targetBuckets = <String, List<int>>{};
+    final targetBuckets = <FileKey, List<int>>{};
 
     for (var i = 0; i < files.length; i++) {
       final name = newNames[i];
@@ -28,9 +42,7 @@ class NameValidator {
         continue;
       }
 
-      final dir = p.normalize(files[i].directory);
-      final key = p.join(dir, name).toLowerCase();
-      (targetBuckets[key] ??= []).add(i);
+      (targetBuckets[_targetKey(files[i], name)] ??= []).add(i);
     }
 
     for (final indexes in targetBuckets.values) {
@@ -41,25 +53,23 @@ class NameValidator {
     }
 
     if (checkDisk) {
+      final indexByKey = {
+        for (var i = 0; i < files.length; i++) files[i].key: i,
+      };
       for (var i = 0; i < files.length; i++) {
         if (errors[i] != null) continue;
         final file = files[i];
         final newName = newNames[i];
         if (newName == file.originalName) continue;
 
-        final target = p.normalize(p.join(file.directory, newName));
-        final targetKey = target.toLowerCase();
-        if (targetKey == p.normalize(file.path).toLowerCase()) continue;
+        final target = _targetKey(file, newName);
+        if (target == file.key) continue;
+        if (!_namesIn(file).contains(_diskName(newName))) continue;
 
-        final exists =
-            File(target).existsSync() || Directory(target).existsSync();
-        if (!exists) continue;
-
-        if (!_occupantLeaving(
-          files: files,
-          newNames: newNames,
-          targetKey: targetKey,
-        )) {
+        final occupant = indexByKey[target];
+        final occupantLeaving = occupant != null &&
+            newNames[occupant] != files[occupant].originalName;
+        if (!occupantLeaving) {
           errors[i] = 'File already exists';
         }
       }
@@ -68,16 +78,27 @@ class NameValidator {
     return errors;
   }
 
-  bool _occupantLeaving({
-    required List<RenameFileItem> files,
-    required List<String> newNames,
-    required String targetKey,
-  }) {
-    for (var i = 0; i < files.length; i++) {
-      if (p.normalize(files[i].path).toLowerCase() != targetKey) continue;
-      return newNames[i] != files[i].originalName;
+  FileKey _targetKey(RenameFileItem file, String newName) =>
+      (folder: file.key.folder, name: newName.toLowerCase());
+
+  /// Names that differ only by case are separate files on Linux.
+  String _diskName(String name) =>
+      Platform.isLinux ? name : name.toLowerCase();
+
+  /// Names of everything in the same folder as [file].
+  Set<String> _namesIn(RenameFileItem file) =>
+      _namesByFolder[file.directory] ??= _readNames(file.directory);
+
+  Set<String> _readNames(String folder) {
+    try {
+      return {
+        for (final entity in Directory(folder).listSync(followLinks: false))
+          _diskName(p.basename(entity.path)),
+      };
+    } on FileSystemException {
+      // Unreadable or missing. Renaming still refuses to overwrite a file.
+      return const {};
     }
-    return false;
   }
 
   String? _intrinsicError(String name) {
@@ -87,6 +108,7 @@ class NameValidator {
     if (name.endsWith(' ') || name.endsWith('.')) {
       return 'Cannot end with space or period';
     }
+    if (_reserved.hasMatch(name)) return 'Reserved by Windows';
     return null;
   }
 

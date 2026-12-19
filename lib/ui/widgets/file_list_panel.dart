@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/models/rename_file.dart';
 import '../../state/rename_session.dart';
 import 'panel_chrome.dart';
 
@@ -51,31 +52,52 @@ class FileListPanel extends StatelessWidget {
       ),
       child: session.isEmpty
           ? _EmptyHint(onAddFiles: onAddFiles, onAddFolder: onAddFolder)
-          : ListView.separated(
+          : ListView.builder(
               itemCount: session.files.length,
-              separatorBuilder: (_, _) => const Divider(height: 1),
-              itemBuilder: (context, index) {
-                final file = session.files[index];
-                return ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.insert_drive_file_outlined),
-                  title: Text(
-                    file.originalName,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    file.directory,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Remove',
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: () => session.removeAt(index),
-                  ),
-                );
-              },
+              // Equal row heights let the scrollbar jump anywhere without
+              // laying out every row in between.
+              prototypeItem: _FileRow(file: session.files.first),
+              itemBuilder: (context, index) => _FileRow(
+                file: session.files[index],
+                onRemove: () => session.removeAt(index),
+              ),
             ),
+    );
+  }
+}
+
+class _FileRow extends StatelessWidget {
+  const _FileRow({required this.file, this.onRemove});
+
+  final RenameFileItem file;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: Divider.createBorderSide(context)),
+      ),
+      child: ListTile(
+        dense: true,
+        leading: const Icon(Icons.insert_drive_file_outlined),
+        title: Text(
+          file.originalName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          file.directory,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        trailing: IconButton(
+          tooltip: 'Remove',
+          icon: const Icon(Icons.close, size: 18),
+          onPressed: onRemove,
+        ),
+      ),
     );
   }
 }

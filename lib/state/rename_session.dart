@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -37,11 +39,15 @@ class RenameSession extends ChangeNotifier {
   List<RulePreset> _presets = [];
   UndoBatch? _lastUndo;
 
+  /// Null when files or rules changed since the preview was last computed.
+  List<PreviewRow>? _previewCache;
+
   bool _applying = false;
   bool _ready = false;
   String? _statusMessage;
 
-  List<RenameFileItem> get files => List.unmodifiable(_files);
+  /// A live view, since copying it for every visible row is slow.
+  late final List<RenameFileItem> files = UnmodifiableListView(_files);
   List<RenameRule> get rules => List.unmodifiable(_rules);
   List<RulePreset> get presets => List.unmodifiable(_presets);
 
@@ -55,7 +61,11 @@ class RenameSession extends ChangeNotifier {
 
   PresetStore get presetStore => _presetStore;
 
-  List<PreviewRow> get preview {
+  /// Cached, because computing it checks the disk for every changed name.
+  List<PreviewRow> get preview => _previewCache ??= _computePreview();
+
+  List<PreviewRow> _computePreview() {
+    final now = DateTime.now();
     final raw = <PreviewRow>[
       for (var i = 0; i < _files.length; i++)
         PreviewRow(
@@ -65,10 +75,25 @@ class RenameSession extends ChangeNotifier {
             rules: _rules,
             index: i,
             total: _files.length,
+            now: now,
           ),
         ),
     ];
-    return _validator.annotate(raw, checkDisk: true);
+    return List.unmodifiable(_validator.annotate(raw, checkDisk: true));
+  }
+
+  void _inputsChanged() {
+    _previewCache = null;
+    _statusMessage = null;
+    notifyListeners();
+  }
+
+  /// Recomputes the preview to pick up changes made on disk by other apps.
+  void refreshPreview() {
+    if (_applying || _files.isEmpty) return;
+    _validator.forgetDisk();
+    _previewCache = null;
+    notifyListeners();
   }
 
   bool get hasPreviewErrors => preview.any((r) => r.hasError);
@@ -111,51 +136,61 @@ class RenameSession extends ChangeNotifier {
     }
 
     if (changed) {
-      _statusMessage = null;
-      notifyListeners();
+      _validator.forgetDisk();
+      _inputsChanged();
     }
+  }
+
+  /// Adds the files in [folder], and in all folders below it when
+  /// [includeSubfolders] is set. Hidden items are left out by default.
+  Future<FolderListing> addFolder(
+    String folder, {
+    bool includeSubfolders = false,
+    bool includeHidden = false,
+  }) async {
+    final listing = await _fileSystem.listFiles(
+      folder,
+      recursive: includeSubfolders,
+      includeHidden: includeHidden,
+    );
+    addPaths(listing.paths);
+    return listing;
   }
 
   void removeAt(int index) {
     if (index < 0 || index >= _files.length) return;
     _files.removeAt(index);
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void clearFiles() {
     if (_files.isEmpty) return;
     _files.clear();
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void clearRules() {
     if (_rules.isEmpty) return;
     _rules.clear();
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void addRule(RenameRule rule) {
     _rules.add(rule);
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void removeRuleAt(int index) {
     if (index < 0 || index >= _rules.length) return;
     _rules.removeAt(index);
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void setRuleEnabled(int index, bool enabled) {
     if (index < 0 || index >= _rules.length) return;
     if (_rules[index].enabled == enabled) return;
     _rules[index].enabled = enabled;
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   /// Reorders rules. [newIndex] is the final destination after removal
@@ -170,22 +205,19 @@ class RenameSession extends ChangeNotifier {
     }
     final rule = _rules.removeAt(oldIndex);
     _rules.insert(newIndex, rule);
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void replaceRules(List<RenameRule> rules) {
     _rules
       ..clear()
       ..addAll(rules.map((r) => r.copy()));
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   /// Notify after in-place edits to a rule's fields.
   void touchRules() {
-    _statusMessage = null;
-    notifyListeners();
+    _inputsChanged();
   }
 
   void clearStatus() {
@@ -249,7 +281,13 @@ class RenameSession extends ChangeNotifier {
   }
 
   Future<RenameBatchResult?> applyRenames() async {
-    if (!canApply) return null;
+    if (_applying) return null;
+    refreshPreview();
+    if (!canApply) {
+      _statusMessage = 'Nothing renamed: check the preview for issues.';
+      notifyListeners();
+      return null;
+    }
 
     final rows = preview;
     _applying = true;
@@ -262,24 +300,19 @@ class RenameSession extends ChangeNotifier {
         newNames: rows.map((r) => r.newName).toList(growable: false),
       );
 
-      final byFrom = {
-        for (final m in result.succeeded) p.normalize(m.fromPath): m,
-      };
-      for (var i = 0; i < _files.length; i++) {
-        final mapping = byFrom[p.normalize(_files[i].path)];
-        if (mapping == null) continue;
-        _files[i] = RenameFileItem(
-          path: mapping.toPath,
-          originalName: p.basename(mapping.toPath),
-        );
-      }
+      _followRenames(result);
 
-      if (result.succeeded.isNotEmpty) {
-        _lastUndo = UndoBatch(
-          mappings: List.unmodifiable(result.succeeded),
-          createdAt: DateTime.now(),
-        );
-        await _undoStore.save(_lastUndo!);
+      final moved = [...result.succeeded, ...result.stranded];
+      if (moved.isNotEmpty) {
+        await _setUndo([
+          ...moved,
+          // Keep files an earlier batch left under a temporary name, since
+          // this record is the only trace of their original names.
+          for (final m in _lastUndo?.mappings ?? const <RenameMapping>[])
+            if (_fileSystem.isTempPath(m.toPath) &&
+                _fileSystem.pathExists(m.toPath))
+              m,
+        ]);
       }
 
       if (result.ok) {
@@ -287,7 +320,8 @@ class RenameSession extends ChangeNotifier {
             'Renamed ${result.successCount} file${result.successCount == 1 ? '' : 's'}.';
       } else {
         _statusMessage =
-            'Renamed ${result.successCount}, failed ${result.failureCount}.';
+            'Renamed ${result.successCount}, failed ${result.failureCount}: '
+            '${result.failed.first.message}.';
       }
       return result;
     } finally {
@@ -296,19 +330,63 @@ class RenameSession extends ChangeNotifier {
     }
   }
 
+  /// Points listed files at their new paths after a rename or undo.
+  void _followRenames(RenameBatchResult result) {
+    final byFrom = {
+      for (final m in result.succeeded) p.normalize(m.fromPath): m,
+    };
+    for (var i = 0; i < _files.length; i++) {
+      final mapping = byFrom[p.normalize(_files[i].path)];
+      if (mapping == null) continue;
+      _files[i] = RenameFileItem(path: mapping.toPath);
+    }
+    _validator.forgetDisk();
+    _previewCache = null;
+  }
+
+  /// Records what Undo should reverse; an empty list means nothing.
+  Future<void> _setUndo(List<RenameMapping> mappings) async {
+    if (mappings.isEmpty) {
+      _lastUndo = null;
+      await _undoStore.clear();
+      return;
+    }
+    final batch = UndoBatch(
+      mappings: List.unmodifiable(mappings),
+      createdAt: DateTime.now(),
+    );
+    _lastUndo = batch;
+    await _undoStore.save(batch);
+  }
+
   Future<RenameBatchResult?> undoLast() async {
     final batch = _lastUndo;
     if (batch == null || batch.isEmpty || _applying) return null;
 
+    // Skip files that already have their old name back.
+    final pending = [
+      for (final m in batch.mappings)
+        if (_fileSystem.pathExists(m.toPath) ||
+            !_fileSystem.pathExists(m.fromPath))
+          m,
+    ];
+    if (pending.isEmpty) {
+      await _setUndo(const []);
+      _statusMessage = 'Nothing left to undo.';
+      notifyListeners();
+      return null;
+    }
+
     final fromPaths = [
-      for (final m in batch.mappings) p.normalize(m.toPath),
+      for (final m in pending) p.normalize(m.toPath),
     ];
     final newNames = [
-      for (final m in batch.mappings) p.basename(m.fromPath),
+      for (final m in pending) p.basename(m.fromPath),
     ];
     final files = [
       for (final path in fromPaths) RenameFileItem(path: path),
     ];
+    _validator.forgetDisk();
     final errors = _validator.validate(
       files: files,
       newNames: newNames,
@@ -329,26 +407,30 @@ class RenameSession extends ChangeNotifier {
         newNames: newNames,
       );
 
-      final byFrom = {
-        for (final m in result.succeeded) p.normalize(m.fromPath): m,
+      _followRenames(result);
+
+      // Keep only what is still renamed, at its current location, so that a
+      // retry does not trip over files that were already restored.
+      final restored = {for (final m in result.succeeded) m.fromPath};
+      final movedTo = {
+        for (final m in result.stranded) m.fromPath: m.toPath,
       };
-      for (var i = 0; i < _files.length; i++) {
-        final mapping = byFrom[p.normalize(_files[i].path)];
-        if (mapping == null) continue;
-        _files[i] = RenameFileItem(
-          path: mapping.toPath,
-          originalName: p.basename(mapping.toPath),
-        );
-      }
+      await _setUndo([
+        for (final m in pending)
+          if (!restored.contains(p.normalize(m.toPath)))
+            RenameMapping(
+              fromPath: m.fromPath,
+              toPath: movedTo[p.normalize(m.toPath)] ?? m.toPath,
+            ),
+      ]);
 
       if (result.ok) {
-        _lastUndo = null;
-        await _undoStore.clear();
         _statusMessage =
             'Undid ${result.successCount} rename${result.successCount == 1 ? '' : 's'}.';
       } else {
         _statusMessage =
-            'Undo partially failed (${result.failureCount} error${result.failureCount == 1 ? '' : 's'}).';
+            'Undid ${result.successCount}, failed ${result.failureCount}: '
+            '${result.failed.first.message}. Undo again to retry.';
       }
       return result;
     } finally {
