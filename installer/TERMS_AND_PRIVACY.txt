@@ -1,0 +1,41 @@
+FileRenamer - Terms of Use and Privacy Notice
+=============================================
+
+Please read this before installing.
+
+WHAT FILERENAMER DOES
+FileRenamer renames files on your computer in bulk. You choose the files, build
+a list of rename rules, check the live preview, and then press Apply. The files
+are renamed on disk in place. Nothing is copied or uploaded.
+
+TERMS OF USE
+1. FileRenamer is free, open-source software released under the GNU Affero
+   General Public License, version 3 (shown on the previous page). That license
+   sets out your rights to use, copy, change and share the program.
+2. FileRenamer is provided "AS IS", WITHOUT WARRANTY OF ANY KIND, as stated in
+   sections 15 and 16 of the license. The authors are not liable for any loss
+   of data, broken links, or other damage caused by renaming files.
+3. You are responsible for the files you choose to rename. Always check the
+   preview before pressing Apply, and keep backups of important files.
+4. Renaming files that other programs depend on (for example system files,
+   program folders, or files in a synced or shared folder) can stop those
+   programs from working. Do not rename files you do not own or understand.
+5. Undo restores only the most recent Apply, and only if the renamed files
+   have not been moved, renamed or deleted since.
+
+PRIVACY
+- FileRenamer works entirely offline. It has no accounts, no servers, no
+  analytics, no telemetry and no advertising, and it does not connect to the
+  internet.
+- It only reads the names and locations of the files and folders you choose.
+  It does not read or change the contents of your files.
+- It saves two kinds of data, only on this computer, in your user AppData
+  folder (%APPDATA%):
+    * your rename presets (rule lists you save), and
+    * the list of names from your last Apply, so it can be undone.
+  This data never leaves your computer. To erase it, delete FileRenamer's
+  folder under %APPDATA% (it is not removed when you uninstall, so that your
+  presets survive a reinstall).
+- No personal information is collected, shared or sold.
+
+By continuing with the installation you agree to these terms.
